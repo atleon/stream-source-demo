@@ -1,0 +1,20 @@
+{
+  "type": "record",
+  "name": "LlmResponse",
+  "namespace": "io.atleon.demo.avro",
+  "doc": "An LLM response correlated with the user and prompt that produced it.",
+  "fields": [
+    {
+      "name": "userId",
+      "type": "string"
+    },
+    {
+      "name": "promptId",
+      "type": "string"
+    },
+    {
+      "name": "responseText",
+      "type": "string"
+    }
+  ]
+}
