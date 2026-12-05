@@ -1,0 +1,17 @@
+spring:
+  application:
+    name: stream-source-demo # Added for identifying information in logs
+  main:
+    keep-alive: true # Necessary if/when all threads are daemon threads (as are virtual threads)
+  threads:
+    virtual:
+      enabled: true
+
+kafka:
+  topics:
+    user.prompt: user-prompts
+    llm.response: llm-response
+
+task:
+  user.prompt.generation:
+    interval: PT5S

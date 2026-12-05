@@ -1,0 +1,147 @@
+package io.atleon.demo.server.util;
+
+import io.atleon.core.Alo;
+import io.atleon.core.ComposedAlo;
+import io.atleon.core.DefaultAloSenderResultSubscriber;
+import io.atleon.core.SenderResult;
+import io.atleon.util.Throwing;
+import io.spring.streamsource.BlockingQueueExchange;
+import io.spring.streamsource.Exchange;
+import io.spring.streamsource.Sink;
+import io.spring.streamsource.SinkCompleteException;
+import io.spring.streamsource.Source;
+import io.spring.streamsource.flow.FlowSourceAdapter;
+import org.reactivestreams.Publisher;
+import reactor.core.publisher.Mono;
+
+import java.io.IOException;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Flow;
+import java.util.function.Function;
+
+/**
+ * Adapts reactive {@link Alo} senders to imperative Stream Source {@link Sink sinks}.
+ */
+public final class AloSinks {
+
+    private AloSinks() {}
+
+    /**
+     * Creates a bounded sink, invoking {@code sender}, and subscribing to its result. Each item
+     * {@link Sink#send(Object) sent} waits for acknowledgement; a successful return confirms
+     * delivery according to the sender's guarantees.
+     *
+     * <p>After enqueueing, interruption or failure can leave delivery uncertain. Interrupting
+     * the wait does not retract the item, and retrying may produce duplicates. This adapter
+     * therefore cannot guarantee that a thrown exception means the item was not sent.
+     *
+     * @param <T>      item type
+     * @param <R>      send result type
+     * @param capacity maximum number of queued items, must be positive
+     * @param sender   transforms items into send results, preserving their acknowledgement callbacks
+     * @return a sink that waits for acknowledgement through a shared reactive sending pipeline
+     */
+    public static <T, R extends SenderResult> Sink<T> sendItemized(
+            int capacity, Function<? super Publisher<Alo<T>>, ? extends Publisher<Alo<R>>> sender) {
+        return new ItemizedSink<>(capacity, sender, FlowSourceAdapter::toPublisher);
+    }
+
+    public static <T, R extends SenderResult> Sink<Alo<T>> sendAlo(
+            int capacity, Function<? super Publisher<Alo<T>>, ? extends Publisher<Alo<R>>> sender, Executor executor) {
+        return new AloSink<>(capacity, sender, (source) -> FlowSourceAdapter.toPublisher(source, executor));
+    }
+
+    @FunctionalInterface
+    private interface SourcePublisher<T> {
+
+        Flow.Publisher<T> publish(Source<T> source);
+    }
+
+    private abstract static class Send<T, U, R extends SenderResult> implements Sink<T> {
+
+        private final Exchange<Alo<U>> exchange;
+
+        private final CompletableFuture<Void> termination = new CompletableFuture<>();
+
+        public Send(
+                int capacity,
+                Function<? super Publisher<Alo<U>>, ? extends Publisher<Alo<R>>> sender,
+                SourcePublisher<Alo<U>> sourcePublisher) {
+            this.exchange = new BlockingQueueExchange<>(capacity);
+            ReactorAdapter.toFlux(sourcePublisher.publish(exchange))
+                    .transform(sender)
+                    .doOnComplete(() -> terminate(new CancellationException("Sending pipeline has terminated")))
+                    .onErrorResume(error -> Mono.fromRunnable(() -> terminate(error)))
+                    .subscribe(new DefaultAloSenderResultSubscriber<>());
+        }
+
+        @Override
+        public final void send(T item) throws IOException, InterruptedException {
+            if (termination.isDone()) {
+                throw new SinkCompleteException("Sending pipeline has terminated");
+            }
+            send(exchange::send, item);
+        }
+
+        @Override
+        public final void complete() {
+            exchange.complete();
+        }
+
+        @Override
+        public final void completeExceptionally(Throwable cause) {
+            exchange.completeExceptionally(cause);
+        }
+
+        protected abstract void send(ItemSender<Alo<U>> aloSender, T t) throws IOException, InterruptedException;
+
+        protected final void awaitTerminableIO(CompletableFuture<?> future) throws IOException, InterruptedException {
+            try {
+                CompletableFuture.anyOf(future, termination).get();
+            } catch (ExecutionException e) {
+                throw Throwing.propagateIO(e.getCause());
+            }
+        }
+
+        private void terminate(Throwable cause) {
+            termination.completeExceptionally(cause);
+            exchange.close();
+        }
+    }
+
+    private static final class ItemizedSink<T, R extends SenderResult> extends Send<T, T, R> {
+
+        public ItemizedSink(
+                int capacity,
+                Function<? super Publisher<Alo<T>>, ? extends Publisher<Alo<R>>> sender,
+                SourcePublisher<Alo<T>> sourcePublisher) {
+            super(capacity, sender, sourcePublisher);
+        }
+
+        @Override
+        protected void send(ItemSender<Alo<T>> aloSender, T t) throws IOException, InterruptedException {
+            CompletableFuture<Void> sent = new CompletableFuture<>();
+            Alo<T> alo = new ComposedAlo<>(t, () -> sent.complete(null), sent::completeExceptionally);
+            aloSender.send(alo);
+            awaitTerminableIO(sent);
+        }
+    }
+
+    private static final class AloSink<T, R extends SenderResult> extends Send<Alo<T>, T, R> {
+
+        public AloSink(
+                int capacity,
+                Function<? super Publisher<Alo<T>>, ? extends Publisher<Alo<R>>> sender,
+                SourcePublisher<Alo<T>> sourcePublisher) {
+            super(capacity, sender, sourcePublisher);
+        }
+
+        @Override
+        protected void send(ItemSender<Alo<T>> aloSender, Alo<T> alo) throws IOException, InterruptedException {
+            aloSender.send(alo);
+        }
+    }
+}
