@@ -1,0 +1,20 @@
+{
+  "type": "record",
+  "name": "UserPrompt",
+  "namespace": "io.atleon.demo.avro",
+  "doc": "A prompt submitted by a user to an LLM.",
+  "fields": [
+    {
+      "name": "userId",
+      "type": "string"
+    },
+    {
+      "name": "promptId",
+      "type": "string"
+    },
+    {
+      "name": "promptText",
+      "type": "string"
+    }
+  ]
+}
