@@ -51,7 +51,7 @@ public class UserPromptGenerationTask {
     }
 
     @Scheduled(fixedDelayString = "${task.user.prompt.generation.interval}")
-    public void produceUserPrompt() throws IOException {
+    public void run() throws IOException {
         try {
             var userPrompt = DemoData.userPrompt(sequence.incrementAndGet());
             LOGGER.info("Producing user prompt: {}", userPrompt);

@@ -20,6 +20,8 @@ import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Profile;
 import reactor.core.Disposable;
@@ -30,6 +32,8 @@ import java.util.concurrent.CompletionException;
 @AutoConfigureStream
 @Profile("hybrid")
 public class HybridLlmStream extends SpringAloStream {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(HybridLlmStream.class);
 
     private final Map<String, Object> kafkaProperties;
 
@@ -66,6 +70,7 @@ public class HybridLlmStream extends SpringAloStream {
         try {
             var llmResponse = DemoData.llmResponse(consumerRecord.value());
             sink.send(new ProducerRecord<>(llmResponseTopic, consumerRecord.key(), llmResponse));
+            LOGGER.info("Produced LLM response: {}", llmResponse);
             sink.complete();
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
