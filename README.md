@@ -28,16 +28,56 @@ output topic.
 ## Follow the prompts and responses
 
 The application starts generating prompts automatically, rotating through three
-users (`alice`, `bob`, and `charlie`) and canned prompts. Both modes log
-`Producing user prompt`; imperative mode also logs `Producing LLM response`.
-These messages precede publication confirmation. Hybrid mode publishes responses
-without logging each one. Responses preserve their prompt's `userId` and `promptId`.
+users (`alice`, `bob`, and `charlie`) and canned prompts. The generation task logs
+`Producing user prompt`; both stream implementations log `Produced LLM response`.
+Responses preserve their prompt's `userId` and `promptId`; the logger name
+identifies which implementation processed them. Response logs mark local
+enqueueing, with Kafka acknowledgement handled asynchronously.
 
 Prompt generation waits five seconds after each send completes before generating
 the next prompt. `DemoData` simulates each LLM call with a two-second blocking
 delay. Change `task.user.prompt.generation.interval` to adjust the generation
 interval, or set `task.user.prompt.generation.enabled=false` to disable generation.
 Press **Ctrl+C** to stop the application.
+
+`LagLoggingTask` logs `Total lag for consumerGroup=...` for each enabled
+implementation every five seconds. Set `task.lag.logging.interval` to change
+that interval. Lag is estimated from committed offsets, so it also includes
+in-flight work and responses awaiting an offset commit.
+
+## Scale processing with concurrency
+
+Run both implementations with a one-second prompt generation delay and hybrid
+concurrency set to 1:
+
+```sh
+java -jar server/target/server-0.1.0-SNAPSHOT.jar \
+  --spring.profiles.active=hybrid,imperative \
+  --task.user.prompt.generation.interval=PT1S \
+  --stream.hybrid.llm.concurrency=1
+```
+
+Each simulated LLM call takes two seconds. The imperative stream processes one
+prompt at a time, so increasing generation to roughly one prompt per second
+exceeds its capacity of roughly one prompt every two seconds and starts accruing
+consumer lag. The hybrid stream also accrues lag at concurrency 1. Watch the lag
+grow for both consumer groups.
+
+Stop the application, then restart with hybrid concurrency increased to 3:
+
+```sh
+java -jar server/target/server-0.1.0-SNAPSHOT.jar \
+  --spring.profiles.active=hybrid,imperative \
+  --task.user.prompt.generation.interval=PT1S \
+  --stream.hybrid.llm.concurrency=3
+```
+
+`HybridLlmStream` can now process the three users concurrently while preserving
+sequential processing within each user. It has enough processing capacity to keep
+up with generation: hybrid lag should stay bounded while imperative lag keeps
+growing. Small lag fluctuations are expected because processing and offset
+commits take time. Restarting resets the embedded broker, so each command starts
+a fresh comparison.
 
 ## How it works
 
@@ -53,8 +93,9 @@ returning from each send. The processors use separate consumer groups,
 
 - **Hybrid:** `HybridLlmStream` groups prompts by user and processes each user's
   prompts sequentially. Set `stream.hybrid.llm.concurrency` to allow multiple user
-  groups to run concurrently (default: 1). Blocking processing writes responses
-  to a `BlockingQueueExchange`, adapted back into the reactive sending pipeline.
+  groups to run concurrently (default: 1). `ReactorAdapter.publishing` runs the
+  blocking processor on virtual threads and adapts its sink output through a
+  bounded `BlockingQueueExchange` into the reactive sending pipeline.
   Atleon carries acknowledgements through the pipeline and resubscribes on errors.
 - **Imperative:** `ImperativeLlmStream` adapts the receiver to a blocking `Source`
   and processes all prompts sequentially on one virtual thread. Responses go

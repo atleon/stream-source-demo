@@ -108,7 +108,9 @@ public class ImperativeLlmStream implements SmartLifecycle {
             Alo<ConsumerRecord<String, UserPrompt>> userPromptRecord,
             Sink<Alo<ProducerRecord<String, LlmResponse>>> sink) {
         try {
-            sink.send(userPromptRecord.map(this::process));
+            var llmResponseRecord = userPromptRecord.map(this::process);
+            sink.send(llmResponseRecord);
+            LOGGER.info("Produced LLM response: {}", llmResponseRecord.get().value());
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
             Alo.nacknowledge(userPromptRecord, new CompletionException("Producer interrupted", error));
@@ -120,7 +122,6 @@ public class ImperativeLlmStream implements SmartLifecycle {
     private ProducerRecord<String, LlmResponse> process(ConsumerRecord<String, UserPrompt> userPromptRecord) {
         try {
             var llmResponse = DemoData.llmResponse(userPromptRecord.value());
-            LOGGER.info("Producing LLM response: {}", llmResponse);
             return new ProducerRecord<>(llmResponseTopic, userPromptRecord.key(), llmResponse);
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();

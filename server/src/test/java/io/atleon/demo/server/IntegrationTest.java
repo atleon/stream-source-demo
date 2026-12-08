@@ -107,7 +107,7 @@ abstract class IntegrationTest {
         @Override
         public void initialize(ConfigurableApplicationContext applicationContext) {
             TestPropertySourceUtils.addInlinedPropertiesToEnvironment(
-                    applicationContext, "task.user.prompt.generation.enabled=false");
+                    applicationContext, "task.user.prompt.generation.enabled=false", "task.lag.logging.enabled=false");
         }
     }
 }
