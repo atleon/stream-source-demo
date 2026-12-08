@@ -59,9 +59,7 @@ public class LlmStream implements SmartLifecycle {
 
     @Override
     public synchronized void start() {
-        if (executorService != null) {
-            stop();
-        }
+        stop(); // For posterity; just ensure no dangling executions.
         ExecutorService nvExecutorService = Executors.newVirtualThreadPerTaskExecutor();
         executorService = nvExecutorService;
         runOn(nvExecutorService, () -> run(nvExecutorService), ExecutorService::shutdown);
