@@ -51,10 +51,15 @@ public class UserPromptGenerationTask {
     }
 
     @Scheduled(fixedDelayString = "${task.user.prompt.generation.interval}")
-    public void produceUserPrompt() throws InterruptedException, IOException {
-        var userPrompt = DemoData.userPrompt(sequence.incrementAndGet());
-        LOGGER.info("Producing user prompt: {}", userPrompt);
-        sink.send(new ProducerRecord<>(topic, userPrompt.getUserId(), userPrompt));
+    public void produceUserPrompt() throws IOException {
+        try {
+            var userPrompt = DemoData.userPrompt(sequence.incrementAndGet());
+            LOGGER.info("Producing user prompt: {}", userPrompt);
+            sink.send(new ProducerRecord<>(topic, userPrompt.getUserId(), userPrompt));
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Production interrupted", error);
+        }
     }
 
     @PreDestroy

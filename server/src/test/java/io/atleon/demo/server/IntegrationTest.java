@@ -37,7 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @SpringBootTest
 @ContextConfiguration(initializers = IntegrationTest.Initializer.class)
-class IntegrationTest {
+abstract class IntegrationTest {
 
     @Autowired
     @Qualifier("kafkaProperties")

@@ -5,7 +5,6 @@ import io.atleon.demo.avro.LlmResponse;
 import io.atleon.demo.avro.UserPrompt;
 import io.atleon.demo.server.service.DemoData;
 import io.atleon.demo.server.util.AloSinks;
-import io.atleon.demo.server.util.ItemSender;
 import io.atleon.demo.server.util.ReactorAdapter;
 import io.atleon.kafka.AloKafkaReceiver;
 import io.atleon.kafka.AloKafkaSender;
@@ -13,6 +12,7 @@ import io.atleon.kafka.KafkaConfigSource;
 import io.confluent.kafka.serializers.KafkaAvroDeserializer;
 import io.confluent.kafka.serializers.KafkaAvroDeserializerConfig;
 import io.confluent.kafka.serializers.KafkaAvroSerializer;
+import io.spring.streamsource.Sink;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.producer.ProducerConfig;
@@ -25,9 +25,9 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.SmartLifecycle;
+import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
-import java.io.IOException;
 import java.util.Map;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
@@ -36,9 +36,10 @@ import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 
 @Component
-public class LlmStream implements SmartLifecycle {
+@Profile("imperative")
+public class ImperativeLlmStream implements SmartLifecycle {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger(LlmStream.class);
+    private static final Logger LOGGER = LoggerFactory.getLogger(ImperativeLlmStream.class);
 
     private final Map<String, Object> kafkaProperties;
 
@@ -46,15 +47,19 @@ public class LlmStream implements SmartLifecycle {
 
     private final String llmResponseTopic;
 
+    private final String consumerGroup;
+
     private volatile @Nullable ExecutorService executorService = null;
 
-    public LlmStream(
+    public ImperativeLlmStream(
             @Qualifier("kafkaProperties") Map<String, Object> kafkaProperties,
             @Value("${kafka.topics.user.prompt}") String userPromptTopic,
-            @Value("${kafka.topics.llm.response}") String llmResponseTopic) {
+            @Value("${kafka.topics.llm.response}") String llmResponseTopic,
+            @Value("${stream.imperative.llm.group.id}") String consumerGroup) {
         this.kafkaProperties = kafkaProperties;
         this.userPromptTopic = userPromptTopic;
         this.llmResponseTopic = llmResponseTopic;
+        this.consumerGroup = consumerGroup;
     }
 
     @Override
@@ -88,10 +93,11 @@ public class LlmStream implements SmartLifecycle {
             while (executor == executorService && source.receiveNext()) {
                 Alo<ConsumerRecord<String, UserPrompt>> userPromptRecord = source.next();
                 // Run in context to activate (e.g.) observability
-                userPromptRecord.runInContext(() -> process(userPromptRecord, sink::send));
+                userPromptRecord.runInContext(() -> process(userPromptRecord, sink));
             }
-        } catch (IOException | InterruptedException e) {
-            LOGGER.error("Imperative stream processing failed", e);
+        } catch (Throwable error) {
+            // Not handling interrupt here, since run/thread is shutting down anyway
+            LOGGER.error("Imperative stream processing failed", error);
         } finally {
             sink.complete();
             sender.close();
@@ -100,11 +106,14 @@ public class LlmStream implements SmartLifecycle {
 
     private void process(
             Alo<ConsumerRecord<String, UserPrompt>> userPromptRecord,
-            ItemSender<Alo<ProducerRecord<String, LlmResponse>>> llmResponseRecordSender) {
+            Sink<Alo<ProducerRecord<String, LlmResponse>>> sink) {
         try {
-            llmResponseRecordSender.send(userPromptRecord.map(this::process));
-        } catch (Exception e) {
-            Alo.nacknowledge(userPromptRecord, e);
+            sink.send(userPromptRecord.map(this::process));
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            Alo.nacknowledge(userPromptRecord, new CompletionException("Producer interrupted", error));
+        } catch (Throwable error) {
+            Alo.nacknowledge(userPromptRecord, error);
         }
     }
 
@@ -113,15 +122,16 @@ public class LlmStream implements SmartLifecycle {
             var llmResponse = DemoData.llmResponse(userPromptRecord.value());
             LOGGER.info("Producing LLM response: {}", llmResponse);
             return new ProducerRecord<>(llmResponseTopic, userPromptRecord.key(), llmResponse);
-        } catch (InterruptedException e) {
-            throw new CompletionException("Failed to process user prompt", e);
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            throw new CompletionException("Processing interrupted", error);
         }
     }
 
     private AloKafkaSender<String, LlmResponse> buildKafkaSender() {
         return KafkaConfigSource.useClientIdAsName()
                 .withAll(kafkaProperties)
-                .with(ProducerConfig.CLIENT_ID_CONFIG, LlmStream.class.getSimpleName())
+                .with(ProducerConfig.CLIENT_ID_CONFIG, ImperativeLlmStream.class.getSimpleName())
                 .with(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class)
                 .with(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, KafkaAvroSerializer.class)
                 .as(AloKafkaSender::create);
@@ -130,8 +140,8 @@ public class LlmStream implements SmartLifecycle {
     private AloKafkaReceiver<String, UserPrompt> buildKafkaReceiver() {
         return KafkaConfigSource.useClientIdAsName()
                 .withAll(kafkaProperties)
-                .with(ConsumerConfig.CLIENT_ID_CONFIG, LlmStream.class.getSimpleName())
-                .with(ConsumerConfig.GROUP_ID_CONFIG, "llm-stream")
+                .with(ConsumerConfig.CLIENT_ID_CONFIG, ImperativeLlmStream.class.getSimpleName())
+                .with(ConsumerConfig.GROUP_ID_CONFIG, consumerGroup)
                 .with(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest")
                 .with(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class)
                 .with(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, KafkaAvroDeserializer.class)
