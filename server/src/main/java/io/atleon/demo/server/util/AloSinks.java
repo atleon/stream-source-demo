@@ -49,6 +49,25 @@ public final class AloSinks {
         return new ItemizedSink<>(capacity, sender, FlowSourceAdapter::toPublisher);
     }
 
+    /**
+     * Creates a bounded sink for existing {@link Alo} items, invoking {@code sender}, and
+     * subscribing to its result. Each {@link Sink#send(Object) send} blocks until queue space
+     * is available, then returns after enqueueing without waiting for acknowledgement.
+     *
+     * <p>Send results acknowledge or negatively acknowledge the original items through their
+     * preserved callbacks. Completing the sink does not wait for queued or in-flight sends,
+     * and pipeline termination can leave items unacknowledged.
+     *
+     * <p>The executor runs blocking queue consumption and must allow progress independently
+     * of the sending thread. The caller is responsible for the executor's lifecycle.
+     *
+     * @param <T>      item type
+     * @param <R>      send result type
+     * @param capacity maximum number of queued items, must be positive
+     * @param sender   transforms items into send results, preserving their acknowledgement callbacks
+     * @param executor runs blocking queue consumption on a background thread
+     * @return a sink that forwards existing acknowledgement callbacks through a shared reactive sending pipeline
+     */
     public static <T, R extends SenderResult> Sink<Alo<T>> sendAlo(
             int capacity, Function<? super Publisher<Alo<T>>, ? extends Publisher<Alo<R>>> sender, Executor executor) {
         return new AloSink<>(capacity, sender, (source) -> FlowSourceAdapter.toPublisher(source, executor));
