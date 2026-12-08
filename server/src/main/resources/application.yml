@@ -3,6 +3,8 @@ spring:
     name: stream-source-demo # Added for identifying information in logs
   main:
     keep-alive: true # Necessary if/when all threads are daemon threads (as are virtual threads)
+  profiles:
+    default: hybrid
   threads:
     virtual:
       enabled: true
@@ -15,3 +17,9 @@ kafka:
 task:
   user.prompt.generation:
     interval: PT5S
+
+stream:
+  hybrid.llm:
+    group.id: hybrid-llm-stream
+  imperative.llm:
+    group.id: imperative-llm-stream

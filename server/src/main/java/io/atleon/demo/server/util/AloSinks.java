@@ -102,7 +102,7 @@ public final class AloSinks {
             if (termination.isDone()) {
                 throw new SinkCompleteException("Sending pipeline has terminated");
             }
-            send(exchange::send, item);
+            send(item, exchange);
         }
 
         @Override
@@ -115,7 +115,7 @@ public final class AloSinks {
             exchange.completeExceptionally(cause);
         }
 
-        protected abstract void send(ItemSender<Alo<U>> aloSender, T t) throws IOException, InterruptedException;
+        protected abstract void send(T t, Sink<Alo<U>> aloSink) throws IOException, InterruptedException;
 
         protected final void awaitTerminableIO(CompletableFuture<?> future) throws IOException, InterruptedException {
             try {
@@ -141,10 +141,10 @@ public final class AloSinks {
         }
 
         @Override
-        protected void send(ItemSender<Alo<T>> aloSender, T t) throws IOException, InterruptedException {
+        protected void send(T t, Sink<Alo<T>> aloSink) throws IOException, InterruptedException {
             CompletableFuture<Void> sent = new CompletableFuture<>();
             Alo<T> alo = new ComposedAlo<>(t, () -> sent.complete(null), sent::completeExceptionally);
-            aloSender.send(alo);
+            aloSink.send(alo);
             awaitTerminableIO(sent);
         }
     }
@@ -159,8 +159,8 @@ public final class AloSinks {
         }
 
         @Override
-        protected void send(ItemSender<Alo<T>> aloSender, Alo<T> alo) throws IOException, InterruptedException {
-            aloSender.send(alo);
+        protected void send(Alo<T> alo, Sink<Alo<T>> aloSink) throws IOException, InterruptedException {
+            aloSink.send(alo);
         }
     }
 }

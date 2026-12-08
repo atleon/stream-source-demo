@@ -2,8 +2,9 @@
 
 Demonstrates Spring Stream Source's imperative `Source` and `Sink` APIs backed by
 Atleon's reactive Kafka receiver and sender. Simulated user prompts are processed
-with blocking LLM calls on a virtual thread, preserving acknowledgement through
-response publication.
+with blocking LLM calls on virtual threads, using either a hybrid reactive and
+imperative pipeline or a fully imperative processing loop. Both preserve
+acknowledgement through response publication.
 
 ## Build and run
 
@@ -14,19 +15,29 @@ Requires **JDK 25**. No external Kafka broker or LLM credentials are needed.
 java -jar server/target/server-0.1.0-SNAPSHOT.jar
 ```
 
+The default profile is `hybrid`. To run the imperative implementation instead:
+
+```sh
+java -jar server/target/server-0.1.0-SNAPSHOT.jar --spring.profiles.active=imperative
+```
+
+Use `--spring.profiles.active=hybrid,imperative` to run both implementations. Each
+independently processes every prompt and publishes its own response to the same
+output topic.
+
 ## Follow the prompts and responses
 
 The application starts generating prompts automatically, rotating through three
-users (`alice`, `bob`, and `charlie`) and canned prompts. Watch the console for
-`Producing user prompt` and `Producing LLM response` messages. Each response
-preserves its prompt's `userId` and `promptId`, so the pair can be matched in the
-logs. These messages describe processing before publication is confirmed.
+users (`alice`, `bob`, and `charlie`) and canned prompts. Both modes log
+`Producing user prompt`; imperative mode also logs `Producing LLM response`.
+These messages precede publication confirmation. Hybrid mode publishes responses
+without logging each one. Responses preserve their prompt's `userId` and `promptId`.
 
 Prompt generation waits five seconds after each send completes before generating
-the next prompt. `DemoData` simulates each LLM call with a two-second blocking delay. Change
-`task.user.prompt.generation.interval` to adjust the generation interval, or set
-`task.user.prompt.generation.enabled=false` to disable generation. Press **Ctrl+C**
-to stop the application.
+the next prompt. `DemoData` simulates each LLM call with a two-second blocking
+delay. Change `task.user.prompt.generation.interval` to adjust the generation
+interval, or set `task.user.prompt.generation.enabled=false` to disable generation.
+Press **Ctrl+C** to stop the application.
 
 ## How it works
 
@@ -35,20 +46,22 @@ during the build. `server` runs Spring Boot with an embedded Kafka broker and an
 in-memory schema registry at `mock://demo`.
 
 `UserPromptGenerationTask` publishes prompts to `user-prompts`, keyed by user ID.
-`LlmStream` consumes them in the `llm-stream` consumer group, adapts the reactive
-receiver to a blocking `Source`, and processes prompts sequentially on a virtual
-thread. Responses are sent to `llm-response` with the same key.
+It uses `AloSinks.sendItemized`, which waits for Kafka acknowledgement before
+returning from each send. The processors use separate consumer groups,
+`hybrid-llm-stream` and `imperative-llm-stream`, and publish responses to
+`llm-response` with the original key.
 
-`AloSinks` bridges imperative sends to a shared reactive sending pipeline through
-a bounded `BlockingQueueExchange`:
+- **Hybrid:** `HybridLlmStream` groups prompts by user and processes each user's
+  prompts sequentially. Set `stream.hybrid.llm.concurrency` to allow multiple user
+  groups to run concurrently (default: 1). Blocking processing writes responses
+  to a `BlockingQueueExchange`, adapted back into the reactive sending pipeline.
+  Atleon carries acknowledgements through the pipeline and resubscribes on errors.
+- **Imperative:** `ImperativeLlmStream` adapts the receiver to a blocking `Source`
+  and processes all prompts sequentially on one virtual thread. Responses go
+  through `AloSinks.sendAlo`, which enqueues them while preserving the input's
+  acknowledgement callbacks. A full queue blocks until space is available.
+  A terminated stream is not automatically restarted.
 
-- **`sendItemized`:** Used by prompt generation. Each `send` waits for Kafka
-  acknowledgement before returning.
-- **`sendAlo`:** Used by response processing. Each `send` enqueues the response
-  while preserving the input's acknowledgement callbacks. Successful publication
-  acknowledges the original prompt; a full queue blocks until space is available.
-
-Kafka offsets are committed based on acknowledged inputs. Processing failures
-negatively acknowledge the prompt, and terminated streams are not automatically
-restarted. The broker and registry are temporary, so restarting the application
-starts a fresh demo.
+In both modes, successful response publication acknowledges the original prompt,
+and Kafka offsets are committed based on acknowledged inputs. The broker and
+registry are temporary, so restarting the application starts a fresh demo.
