@@ -1,59 +1,54 @@
 # stream-source-demo
 
-Demo project for Kafka-backed Spring Stream Source integration with Atleon,
-using simulated LLM prompts and responses.
+Demonstrates Spring Stream Source's imperative `Source` and `Sink` APIs backed by
+Atleon's reactive Kafka receiver and sender. Simulated user prompts are processed
+with blocking LLM calls on a virtual thread, preserving acknowledgement through
+response publication.
 
 ## Build and run
 
-Requires **JDK 25**.
+Requires **JDK 25**. No external Kafka broker or LLM credentials are needed.
 
 ```sh
 ./mvnw -nsu clean package
 java -jar server/target/server-0.1.0-SNAPSHOT.jar
 ```
 
-Run `./mvnw spotless:apply` to format Java sources with Palantir Java Format.
-Formatting is checked automatically during `./mvnw verify`.
+## Follow the prompts and responses
 
-## Project structure
+The application starts generating prompts automatically, rotating through three
+users (`alice`, `bob`, and `charlie`) and canned prompts. Watch the console for
+`Producing user prompt` and `Producing LLM response` messages. Each response
+preserves its prompt's `userId` and `promptId`, so the pair can be matched in the
+logs. These messages describe processing before publication is confirmed.
 
-- `api-avro` defines `UserPrompt` and `LlmResponse` and generates their Java classes
-  during the build. Both messages carry a user ID and prompt ID; `UserPrompt`
-  contains the prompt text, and `LlmResponse` contains the response text.
-- `server` runs Spring Boot with an embedded Kafka broker and an in-memory schema
-  registry at `mock://demo`. It creates the `user-prompts` and `llm-responses` topics.
-- `DemoData` creates canned prompts for three users, keyed by user ID, and returns
-  the corresponding canned response after a two-second blocking delay. Responses
-  retain the originating user and prompt IDs. No LLM credentials are needed.
-- `UserPromptGenerationTask` queues one prompt every five seconds, rotating
-  through users and canned prompts. Configure `task.user.prompt.generation.interval`
-  to change the fixed delay between executions.
+Prompt generation waits five seconds after each send completes before generating
+the next prompt. `DemoData` simulates each LLM call with a two-second blocking delay. Change
+`task.user.prompt.generation.interval` to adjust the generation interval, or set
+`task.user.prompt.generation.enabled=false` to disable generation. Press **Ctrl+C**
+to stop the application.
 
-## Publishing through a Stream Source sink
+## How it works
 
-The scheduled task builds an Atleon `KafkaSender` and connects `PublisherSink` to
-its stream-based `send` method. The sink puts records into a bounded Stream Source
-`BlockingQueueExchange`. Its source side is adapted to a reactive publisher, which
-feeds one long-lived Kafka send pipeline on a background virtual thread.
+`api-avro` defines `UserPrompt` and `LlmResponse` and generates their Java classes
+during the build. `server` runs Spring Boot with an embedded Kafka broker and an
+in-memory schema registry at `mock://demo`.
 
-`Sink.send` returns after local enqueueing, without waiting for Kafka. A `Queued`
-log records that handoff; a separate `Published` log reports Kafka confirmation
-with producer `acks=all`. Sending may continue while the scheduler generates more
-prompts. The buffer holds up to `task.user.prompt.generation.buffer-capacity`
-records (128 by default), in addition to records already in flight in the sender.
-A full buffer rejects the new prompt and logs the failure rather than blocking
-the scheduler.
+`UserPromptGenerationTask` publishes prompts to `user-prompts`, keyed by user ID.
+`LlmStream` consumes them in the `llm-stream` consumer group, adapts the reactive
+receiver to a blocking `Source`, and processes prompts sequentially on a virtual
+thread. Responses are sent to `llm-response` with the same key.
 
-Fixed-delay executions never overlap, so the task needs no lock. On shutdown,
-Spring stops scheduled executions, the task completes the sink, and it waits up
-to 30 seconds for queued and in-flight sends before closing the sender. A timeout
-or interruption cancels the remaining work.
+`AloSinks` bridges imperative sends to a shared reactive sending pipeline through
+a bounded `BlockingQueueExchange`:
 
-A terminal sending error is logged and closes the sink; subsequent submissions
-are rejected until the application restarts. Queued records are held in memory,
-so cancellation, pipeline failure, or process termination can lose accepted but
-unpublished prompts.
+- **`sendItemized`:** Used by prompt generation. Each `send` waits for Kafka
+  acknowledgement before returning.
+- **`sendAlo`:** Used by response processing. Each `send` enqueues the response
+  while preserving the input's acknowledgement callbacks. Successful publication
+  acknowledges the original prompt; a full queue blocks until space is available.
 
-The application currently publishes prompts; the canned response helper is
-available for the next integration step. The broker and schema registry are
-temporary, so restarting the application starts a fresh demo.
+Kafka offsets are committed based on acknowledged inputs. Processing failures
+negatively acknowledge the prompt, and terminated streams are not automatically
+restarted. The broker and registry are temporary, so restarting the application
+starts a fresh demo.
