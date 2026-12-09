@@ -4,6 +4,7 @@ import io.atleon.demo.avro.LlmResponse;
 import io.atleon.demo.avro.UserPrompt;
 
 import java.time.Duration;
+import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
 
@@ -36,17 +37,31 @@ public final class DemoData {
     }
 
     /**
+     * Simulates a blocking LLM batch call, preserving the originating user and prompt IDs.
+     */
+    public static Collection<LlmResponse> llmResponses(Collection<UserPrompt> userPrompts) throws InterruptedException {
+        var results = userPrompts.stream()
+                .map(it -> new LlmResponse(it.getUserId(), it.getPromptId(), responseText(it)))
+                .toList();
+        Thread.sleep(RESPONSE_DELAY);
+        return results;
+    }
+
+    /**
      * Simulates a blocking LLM call, preserving the originating user and prompt IDs.
      */
     public static LlmResponse llmResponse(UserPrompt prompt) throws InterruptedException {
-        String responseText = PROMPT_RESPONSES.stream()
+        var result = new LlmResponse(prompt.getUserId(), prompt.getPromptId(), responseText(prompt));
+        Thread.sleep(RESPONSE_DELAY);
+        return result;
+    }
+
+    private static String responseText(UserPrompt prompt) {
+        return PROMPT_RESPONSES.stream()
                 .filter(it -> it.promptText().equals(prompt.getPromptText()))
                 .map(PromptResponse::responseText)
                 .findFirst()
                 .orElseThrow();
-
-        Thread.sleep(RESPONSE_DELAY);
-        return new LlmResponse(prompt.getUserId(), prompt.getPromptId(), responseText);
     }
 
     private record PromptResponse(String promptText, String responseText) {}
