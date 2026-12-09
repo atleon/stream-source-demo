@@ -87,7 +87,7 @@ public class ImperativeLlmStream implements SmartLifecycle {
 
     private void run(Executor executor) {
         var sender = buildKafkaSender();
-        var sink = AloSinks.sendAlo(128, sender::sendAloRecords, executor);
+        var sink = AloSinks.send(128, sender::sendAloRecords, executor);
 
         try (var source = ReactorAdapter.toSource(buildKafkaReceiver().receiveAloRecords(userPromptTopic))) {
             while (executor == executorService && source.receiveNext()) {

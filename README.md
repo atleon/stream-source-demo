@@ -99,7 +99,7 @@ returning from each send. The processors use separate consumer groups,
   Atleon carries acknowledgements through the pipeline and resubscribes on errors.
 - **Imperative:** `ImperativeLlmStream` adapts the receiver to a blocking `Source`
   and processes all prompts sequentially on one virtual thread. Responses go
-  through `AloSinks.sendAlo`, which enqueues them while preserving the input's
+  through `AloSinks.send`, which enqueues them while preserving the input's
   acknowledgement callbacks. A full queue blocks until space is available.
   A terminated stream is not automatically restarted.
 

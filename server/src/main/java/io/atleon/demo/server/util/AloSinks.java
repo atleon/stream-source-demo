@@ -46,7 +46,7 @@ public final class AloSinks {
      */
     public static <T, R extends SenderResult> Sink<T> sendItemized(
             int capacity, Function<? super Publisher<Alo<T>>, ? extends Publisher<Alo<R>>> sender) {
-        return new ItemizedSink<>(capacity, sender, FlowSourceAdapter::toPublisher);
+        return new ItemizedSenderSink<>(capacity, sender, FlowSourceAdapter::toPublisher);
     }
 
     /**
@@ -68,9 +68,9 @@ public final class AloSinks {
      * @param executor runs blocking queue consumption on a background thread
      * @return a sink that forwards existing acknowledgement callbacks through a shared reactive sending pipeline
      */
-    public static <T, R extends SenderResult> Sink<Alo<T>> sendAlo(
+    public static <T, R extends SenderResult> Sink<Alo<T>> send(
             int capacity, Function<? super Publisher<Alo<T>>, ? extends Publisher<Alo<R>>> sender, Executor executor) {
-        return new AloSink<>(capacity, sender, (source) -> FlowSourceAdapter.toPublisher(source, executor));
+        return new AloSenderSink<>(capacity, sender, (source) -> FlowSourceAdapter.toPublisher(source, executor));
     }
 
     @FunctionalInterface
@@ -79,13 +79,13 @@ public final class AloSinks {
         Flow.Publisher<T> publish(Source<T> source);
     }
 
-    private abstract static class Send<T, U, R extends SenderResult> implements Sink<T> {
+    private abstract static class SenderSink<T, U, R extends SenderResult> implements Sink<T> {
 
         private final Exchange<Alo<U>> exchange;
 
         private final CompletableFuture<Void> termination = new CompletableFuture<>();
 
-        public Send(
+        public SenderSink(
                 int capacity,
                 Function<? super Publisher<Alo<U>>, ? extends Publisher<Alo<R>>> sender,
                 SourcePublisher<Alo<U>> sourcePublisher) {
@@ -131,9 +131,9 @@ public final class AloSinks {
         }
     }
 
-    private static final class ItemizedSink<T, R extends SenderResult> extends Send<T, T, R> {
+    private static final class ItemizedSenderSink<T, R extends SenderResult> extends SenderSink<T, T, R> {
 
-        public ItemizedSink(
+        public ItemizedSenderSink(
                 int capacity,
                 Function<? super Publisher<Alo<T>>, ? extends Publisher<Alo<R>>> sender,
                 SourcePublisher<Alo<T>> sourcePublisher) {
@@ -149,9 +149,9 @@ public final class AloSinks {
         }
     }
 
-    private static final class AloSink<T, R extends SenderResult> extends Send<Alo<T>, T, R> {
+    private static final class AloSenderSink<T, R extends SenderResult> extends SenderSink<Alo<T>, T, R> {
 
-        public AloSink(
+        public AloSenderSink(
                 int capacity,
                 Function<? super Publisher<Alo<T>>, ? extends Publisher<Alo<R>>> sender,
                 SourcePublisher<Alo<T>> sourcePublisher) {
