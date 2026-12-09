@@ -122,7 +122,7 @@ public class ImperativeLlmStream implements SmartLifecycle {
     private ProducerRecord<String, LlmResponse> process(ConsumerRecord<String, UserPrompt> userPromptRecord) {
         try {
             var llmResponse = DemoData.llmResponse(userPromptRecord.value());
-            return new ProducerRecord<>(llmResponseTopic, userPromptRecord.key(), llmResponse);
+            return new ProducerRecord<>(llmResponseTopic, llmResponse.getUserId(), llmResponse);
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
             throw new CompletionException("Processing interrupted", error);

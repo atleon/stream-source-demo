@@ -26,6 +26,8 @@ import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Profile;
 import reactor.core.Disposable;
 
+import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletionException;
 
@@ -52,12 +54,15 @@ public class HybridLlmStream extends SpringAloStream {
     @Override
     protected Disposable startDisposable() {
         var concurrency = getStreamProperty("concurrency", Integer.class).orElse(1);
+        var batchSize = getStreamProperty("batch.size", Integer.class).orElse(1);
+        var batchDuration = getStreamProperty("batch.duration", Duration.class).orElse(Duration.ofMillis(100));
         var scheduler = newVirtualThreadScheduler(name());
         var sender = buildKafkaSender();
 
         return buildKafkaReceiver()
                 .receiveAloRecords(userPromptTopic)
                 .groupByWithAutoComplete(ConsumerRecord::key, concurrency)
+                .innerBufferTimeout(batchSize, batchDuration, true)
                 .innerConcatMap(ReactorAdapter.publishing(1, scheduler, this::process))
                 .flatMapAlo(sender::sendAloRecords)
                 .resubscribeOnError(name())
@@ -66,11 +71,14 @@ public class HybridLlmStream extends SpringAloStream {
     }
 
     private void process(
-            ConsumerRecord<String, UserPrompt> consumerRecord, Sink<ProducerRecord<String, LlmResponse>> sink) {
+            List<ConsumerRecord<String, UserPrompt>> consumerRecords, Sink<ProducerRecord<String, LlmResponse>> sink) {
         try {
-            var llmResponse = DemoData.llmResponse(consumerRecord.value());
-            sink.send(new ProducerRecord<>(llmResponseTopic, consumerRecord.key(), llmResponse));
-            LOGGER.info("Produced LLM response: {}", llmResponse);
+            var userPrompts =
+                    consumerRecords.stream().map(ConsumerRecord::value).toList();
+            for (var llmResponse : DemoData.llmResponses(userPrompts)) {
+                sink.send(new ProducerRecord<>(llmResponseTopic, llmResponse.getUserId(), llmResponse));
+                LOGGER.info("Produced LLM response: {}", llmResponse);
+            }
             sink.complete();
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
