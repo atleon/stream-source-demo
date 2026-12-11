@@ -28,6 +28,7 @@ import org.springframework.context.SmartLifecycle;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
+import java.io.IOException;
 import java.util.Map;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
@@ -123,9 +124,8 @@ public class ImperativeLlmStream implements SmartLifecycle {
         try {
             var llmResponse = DemoData.llmResponse(userPromptRecord.value());
             return new ProducerRecord<>(llmResponseTopic, llmResponse.getUserId(), llmResponse);
-        } catch (InterruptedException error) {
-            Thread.currentThread().interrupt();
-            throw new CompletionException("Processing interrupted", error);
+        } catch (IOException error) {
+            throw new CompletionException("Processing failed", error);
         }
     }
 

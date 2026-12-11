@@ -3,6 +3,7 @@ package io.atleon.demo.server.service;
 import io.atleon.demo.avro.LlmResponse;
 import io.atleon.demo.avro.UserPrompt;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.util.Collection;
 import java.util.List;
@@ -39,20 +40,20 @@ public final class DemoData {
     /**
      * Simulates a blocking LLM batch call, preserving the originating user and prompt IDs.
      */
-    public static Collection<LlmResponse> llmResponses(Collection<UserPrompt> userPrompts) throws InterruptedException {
+    public static Collection<LlmResponse> llmResponses(Collection<UserPrompt> userPrompts) throws IOException {
         var results = userPrompts.stream()
                 .map(it -> new LlmResponse(it.getUserId(), it.getPromptId(), responseText(it)))
                 .toList();
-        Thread.sleep(RESPONSE_DELAY);
+        simulateLlmResponseDelay();
         return results;
     }
 
     /**
      * Simulates a blocking LLM call, preserving the originating user and prompt IDs.
      */
-    public static LlmResponse llmResponse(UserPrompt prompt) throws InterruptedException {
+    public static LlmResponse llmResponse(UserPrompt prompt) throws IOException {
         var result = new LlmResponse(prompt.getUserId(), prompt.getPromptId(), responseText(prompt));
-        Thread.sleep(RESPONSE_DELAY);
+        simulateLlmResponseDelay();
         return result;
     }
 
@@ -62,6 +63,15 @@ public final class DemoData {
                 .map(PromptResponse::responseText)
                 .findFirst()
                 .orElseThrow();
+    }
+
+    private static void simulateLlmResponseDelay() throws IOException {
+        try {
+            Thread.sleep(RESPONSE_DELAY);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("LLM response interrupted", e);
+        }
     }
 
     private record PromptResponse(String promptText, String responseText) {}
