@@ -38,7 +38,8 @@ public final class DemoData {
     }
 
     /**
-     * Simulates a blocking LLM batch call, preserving the originating user and prompt IDs.
+     * Simulates one blocking LLM call for the whole batch. Responses follow the input order
+     * and preserve each prompt's user and prompt IDs.
      */
     public static Collection<LlmResponse> llmResponses(Collection<UserPrompt> userPrompts) throws IOException {
         var results = userPrompts.stream()
@@ -49,7 +50,7 @@ public final class DemoData {
     }
 
     /**
-     * Simulates a blocking LLM call, preserving the originating user and prompt IDs.
+     * Simulates a blocking LLM call for one prompt and preserves its user and prompt IDs.
      */
     public static LlmResponse llmResponse(UserPrompt prompt) throws IOException {
         var result = new LlmResponse(prompt.getUserId(), prompt.getPromptId(), responseText(prompt));

@@ -1,7 +1,5 @@
 package io.atleon.demo.server.util;
 
-import io.spring.streamsource.BlockingQueueExchange;
-import io.spring.streamsource.Sink;
 import io.spring.streamsource.Source;
 import io.spring.streamsource.flow.FlowSourceAdapter;
 import org.reactivestreams.Publisher;
@@ -9,62 +7,53 @@ import reactor.adapter.JdkFlowAdapter;
 import reactor.core.publisher.Flux;
 import reactor.core.scheduler.Scheduler;
 
+import java.util.concurrent.Executor;
 import java.util.concurrent.Flow;
-import java.util.function.BiConsumer;
 import java.util.function.Function;
 
 /**
- * Convenience methods that map Stream Source and JDK Flow types through Reactor's
- * {@link JdkFlowAdapter}.
+ * Adapts blocking {@link Source} instances to and from Reactor publishers via JDK {@link Flow}.
  */
 public final class ReactorAdapter {
 
     private ReactorAdapter() {}
 
     /**
-     * Creates a mapper that invokes {@code process} on the scheduler for each subscription,
-     * publishing its output through a bounded sink.
+     * Maps each input to a {@link Flux} that creates a fresh {@link Source} per subscription. The
+     * scheduler runs the receive loop as downstream demand allows.
      *
-     * <p>Semantics are similar to {@link Flux#handle(BiConsumer)}: {@code process} receives an
-     * input and a sink for emitting results or signaling termination. This adapter allows zero
-     * or more items per invocation, blocking sends when the sink's queue is full.
-     *
-     * <p>Explicitly completing the sink, normally or exceptionally, is good practice but not
-     * required. If still open, the adapter completes it when {@code process} returns or
-     * completes it exceptionally if {@code process} throws. All sink usage must occur
-     * synchronously within the invocation; asynchronous usage of the provided sink is prohibited.
+     * <p>The receive loop closes the source on completion, failure, or cancellation. Cancellation
+     * can interrupt a blocked receive.
      *
      * @param <T>       input type
      * @param <V>       output type
-     * @param capacity  maximum number of queued items, must be positive
-     * @param scheduler runs processing and blocking queue consumption; must support concurrent tasks
-     * @param process   synchronously processes an input using the provided sink
-     * @return a mapper creating a Flux that processes the input anew for each subscription
+     * @param process   creates a source for the input without blocking
+     * @param scheduler caller-managed scheduler for blocking reads
+     * @return a mapper that publishes the items read from each source
      */
-    public static <T, V> Function<T, Flux<V>> publishing(
-            int capacity, Scheduler scheduler, BiConsumer<? super T, Sink<V>> process) {
-        return t -> Flux.defer(() -> {
-            var exchange = new BlockingQueueExchange<V>(capacity);
-
-            var processing = scheduler.schedule(() -> {
-                try {
-                    process.accept(t, exchange);
-                    exchange.complete();
-                } catch (Throwable error) {
-                    exchange.completeExceptionally(error);
-                }
-            });
-
-            var flowPublisher = FlowSourceAdapter.toPublisher(exchange, scheduler::schedule);
-            return toFlux(flowPublisher).doOnCancel(processing::dispose);
-        });
+    public static <T, V> Function<T, Flux<V>> publishing(Function<? super T, Source<V>> process, Scheduler scheduler) {
+        return t -> Flux.defer(() -> toFlux(process.apply(t), scheduler));
     }
 
     /**
-     * Adapts a reactive publisher to a blocking {@link Source}.
+     * Returns a blocking {@link Source} that subscribes on the first read.
      */
     public static <T> Source<T> toSource(Publisher<T> publisher) {
         return FlowSourceAdapter.toSource(JdkFlowAdapter.publisherToFlowPublisher(publisher));
+    }
+
+    /**
+     * Returns a single-subscriber {@link Flux} that reads the source on the scheduler.
+     */
+    public static <T> Flux<T> toFlux(Source<T> source, Scheduler scheduler) {
+        return toFlux(source, scheduler::schedule);
+    }
+
+    /**
+     * Returns a single-subscriber {@link Flux} that reads the source on the executor.
+     */
+    public static <T> Flux<T> toFlux(Source<T> source, Executor executor) {
+        return toFlux(FlowSourceAdapter.toPublisher(source, executor));
     }
 
     /**
