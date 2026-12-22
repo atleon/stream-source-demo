@@ -27,12 +27,11 @@ output topic.
 
 ## Follow the prompts and responses
 
-The application starts generating prompts automatically, rotating through three
-users (`alice`, `bob`, and `charlie`) and canned prompts. The generation task logs
-`Producing user prompt`; both stream implementations log `Produced LLM response`.
-Responses preserve their prompt's `userId` and `promptId`; the logger name
-identifies which implementation processed them. Response logs mark local
-enqueueing, with Kafka acknowledgement handled asynchronously.
+The application generates prompts for `alice`, `bob`, and `charlie` in rotation.
+Match each `Producing user prompt` log entry to `Producing LLM response` entries
+by `promptId`. Each response preserves the prompt's `userId`, and the logger name
+identifies the stream that processed it. Both streams log the response before
+sending it to Kafka. Kafka acknowledges publication asynchronously.
 
 Prompt generation waits five seconds after each send completes before generating
 the next prompt. `DemoData` simulates each LLM call with a two-second blocking
@@ -40,10 +39,11 @@ delay. Change `task.user.prompt.generation.interval` to adjust the generation
 interval, or set `task.user.prompt.generation.enabled=false` to disable generation.
 Press **Ctrl+C** to stop the application.
 
-`LagLoggingTask` logs `Total lag for consumerGroup=...` for each enabled
-implementation every five seconds. Set `task.lag.logging.interval` to change
-that interval. Lag is estimated from committed offsets, so it also includes
-in-flight work and responses awaiting an offset commit.
+`LagLoggingTask` queries each enabled consumer group's lag every five seconds.
+Set `task.lag.logging.interval` to change that interval. The first
+`Total lag for consumerGroup=...` entries can show zero even with prompts waiting
+because Kafka has no committed offset for the group yet. After the first commit,
+lag includes work in progress and completed prompts awaiting an offset commit.
 
 ## Scale processing with concurrency
 
@@ -105,17 +105,18 @@ returning from each send. The processors use separate consumer groups,
 `hybrid-llm-stream` and `imperative-llm-stream`, and publish responses to
 `llm-response`, keyed by the response's user ID.
 
-- **Hybrid:** `HybridLlmStream` groups prompts by user and processes each user's
-  batches sequentially. Set `stream.hybrid.llm.concurrency` to allow multiple user
-  groups to run concurrently (default: 1). `ReactorAdapter.publishing` runs the
-  blocking processor on virtual threads and adapts its sink output through a
-  bounded `BlockingQueueExchange` into the reactive sending pipeline.
-  Atleon carries acknowledgements through the pipeline and resubscribes on errors.
-- **Imperative:** `ImperativeLlmStream` adapts the receiver to a blocking `Source`
-  and processes all prompts sequentially on one virtual thread. Responses go
-  through `AloSinks.send`, which enqueues them while preserving the input's
-  acknowledgement callbacks. A full queue blocks until space is available.
-  A terminated stream is not automatically restarted.
+- **Hybrid** — `HybridLlmStream` processes batches sequentially for each user.
+  `stream.hybrid.llm.concurrency` limits how many users it processes at once
+  (default 1). Each batch gets a `LazyIterationSource`. `ReactorAdapter.publishing`
+  reads from it on a virtual thread as the sender requests responses. The first
+  read triggers one blocking LLM call for the whole batch. Atleon resubscribes
+  on errors.
+- **Imperative** — `ImperativeLlmStream` reads prompts from a blocking `Source`
+  and processes them sequentially on one virtual thread. `AloSinks.send` queues
+  each response with the prompt's acknowledgement callbacks. A full queue
+  blocks the processing thread until space is available. If the sending pipeline
+  fails, the stream stops even when waiting for the next prompt. It does not
+  restart automatically.
 
 In both modes, inputs are acknowledged after successful response publication,
 and Kafka offsets are committed based on acknowledged inputs. The broker and

@@ -4,6 +4,7 @@ import io.atleon.core.DefaultAloSenderResultSubscriber;
 import io.atleon.demo.avro.LlmResponse;
 import io.atleon.demo.avro.UserPrompt;
 import io.atleon.demo.server.service.DemoData;
+import io.atleon.demo.server.util.LazyIterationSource;
 import io.atleon.demo.server.util.ReactorAdapter;
 import io.atleon.kafka.AloKafkaReceiver;
 import io.atleon.kafka.AloKafkaSender;
@@ -13,7 +14,7 @@ import io.atleon.spring.SpringAloStream;
 import io.confluent.kafka.serializers.KafkaAvroDeserializer;
 import io.confluent.kafka.serializers.KafkaAvroDeserializerConfig;
 import io.confluent.kafka.serializers.KafkaAvroSerializer;
-import io.spring.streamsource.Sink;
+import io.spring.streamsource.Source;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.producer.ProducerConfig;
@@ -29,7 +30,6 @@ import reactor.core.Disposable;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletionException;
 
 @AutoConfigureStream
 @Profile("hybrid")
@@ -63,29 +63,20 @@ public class HybridLlmStream extends SpringAloStream {
                 .receiveAloRecords(userPromptTopic)
                 .groupByWithAutoComplete(ConsumerRecord::key, concurrency)
                 .innerBufferTimeout(batchSize, batchDuration, true)
-                .innerConcatMap(ReactorAdapter.publishing(1, scheduler, this::process))
+                .innerConcatMap(ReactorAdapter.publishing(this::process, scheduler))
                 .flatMapAlo(sender::sendAloRecords)
                 .resubscribeOnError(name())
                 .doAllFinally(__ -> scheduler.dispose(), sender::close)
                 .subscribeWith(new DefaultAloSenderResultSubscriber<>());
     }
 
-    private void process(
-            List<ConsumerRecord<String, UserPrompt>> consumerRecords, Sink<ProducerRecord<String, LlmResponse>> sink) {
-        try {
-            var userPrompts =
-                    consumerRecords.stream().map(ConsumerRecord::value).toList();
-            for (var llmResponse : DemoData.llmResponses(userPrompts)) {
-                sink.send(new ProducerRecord<>(llmResponseTopic, llmResponse.getUserId(), llmResponse));
-                LOGGER.info("Produced LLM response: {}", llmResponse);
-            }
-            sink.complete();
-        } catch (InterruptedException error) {
-            Thread.currentThread().interrupt();
-            sink.completeExceptionally(new CompletionException("Processing interrupted", error));
-        } catch (Throwable error) {
-            sink.completeExceptionally(error);
-        }
+    private Source<ProducerRecord<String, LlmResponse>> process(List<ConsumerRecord<String, UserPrompt>> records) {
+        return LazyIterationSource.ofStream(() -> {
+            var userPrompts = records.stream().map(ConsumerRecord::value).toList();
+            return DemoData.llmResponses(userPrompts).stream()
+                    .peek(llmResponse -> LOGGER.info("Producing LLM response: {}", llmResponse))
+                    .map(llmResponse -> new ProducerRecord<>(llmResponseTopic, llmResponse.getUserId(), llmResponse));
+        });
     }
 
     private AloKafkaSender<String, LlmResponse> buildKafkaSender() {

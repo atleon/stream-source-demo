@@ -68,16 +68,18 @@ public class ImperativeLlmStream implements SmartLifecycle {
         stop(); // For posterity; just ensure no dangling executions.
         ExecutorService nvExecutorService = Executors.newVirtualThreadPerTaskExecutor();
         executorService = nvExecutorService;
-        runOn(nvExecutorService, () -> run(nvExecutorService), ExecutorService::shutdown);
+        Consumer<Throwable> prematureErrorHandler = error -> {
+            if (stop(nvExecutorService)) {
+                // Could consider triggering/scheduling restart in this block
+                LOGGER.error("Imperative stream processing failed", error);
+            }
+        };
+        runOn(nvExecutorService, () -> run(nvExecutorService, prematureErrorHandler), ExecutorService::shutdown);
     }
 
     @Override
     public synchronized void stop() {
-        ExecutorService nvExecutorService = executorService;
-        if (nvExecutorService != null) {
-            nvExecutorService.shutdownNow();
-            executorService = null;
-        }
+        stop(executorService);
     }
 
     @Override
@@ -86,19 +88,32 @@ public class ImperativeLlmStream implements SmartLifecycle {
         return nvExecutorService != null && !nvExecutorService.isTerminated();
     }
 
-    private void run(Executor executor) {
+    private synchronized boolean stop(ExecutorService nvExecutorService) {
+        if (executorService == nvExecutorService && nvExecutorService != null) {
+            executorService = null;
+            nvExecutorService.shutdownNow();
+            return true;
+        } else {
+            return false;
+        }
+    }
+
+    private void run(Executor executor, Consumer<Throwable> prematureErrorHandler) {
         var sender = buildKafkaSender();
-        var sink = AloSinks.send(128, sender::sendAloRecords, executor);
+        var sink = AloSinks.send(128, sender::sendAloRecords, executor, prematureErrorHandler);
 
         try (var source = ReactorAdapter.toSource(buildKafkaReceiver().receiveAloRecords(userPromptTopic))) {
-            while (executor == executorService && source.receiveNext()) {
+            while (source.receiveNext()) {
                 Alo<ConsumerRecord<String, UserPrompt>> userPromptRecord = source.next();
                 // Run in context to activate (e.g.) observability
                 userPromptRecord.runInContext(() -> process(userPromptRecord, sink));
             }
         } catch (Throwable error) {
-            // Not handling interrupt here, since run/thread is shutting down anyway
-            LOGGER.error("Imperative stream processing failed", error);
+            if (error instanceof InterruptedException || Thread.currentThread().isInterrupted()) {
+                LOGGER.info("Imperative stream processing cancelled", error);
+            } else {
+                prematureErrorHandler.accept(error);
+            }
         } finally {
             sink.complete();
             sender.close();
@@ -110,8 +125,8 @@ public class ImperativeLlmStream implements SmartLifecycle {
             Sink<Alo<ProducerRecord<String, LlmResponse>>> sink) {
         try {
             var llmResponseRecord = userPromptRecord.map(this::process);
+            LOGGER.info("Producing LLM response: {}", llmResponseRecord.get().value());
             sink.send(llmResponseRecord);
-            LOGGER.info("Produced LLM response: {}", llmResponseRecord.get().value());
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
             Alo.nacknowledge(userPromptRecord, new CompletionException("Producer interrupted", error));
